@@ -2,16 +2,29 @@
   <img src="assets/tribody-icon.png" alt="TriBody Agents 图标" width="112" height="112">
 </p>
 
-<h1 align="center">TriBody Agents（三体 Agent 监工台）</h1>
+<h1 align="center">TriBody Agents · 五体增强版（Five-Body Agent 监工台）</h1>
 
 <p align="center">
   简体中文 · <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
-  <strong>两种排序恰好相反：最顺手的模型（Opus &gt; Gemini &gt; Codex）往往最稀缺，最能放开用的模型（Codex &gt; Gemini &gt; Opus）恰恰相反。</strong><br>
-  <strong>TriBody Agents</strong> 把 <strong>中枢拆单验收（Gemini / Antigravity）+ 执行啃重活（Codex）+ 高级顾问高门槛守关口（Claude Opus）</strong> 收进一个免系统权限网页监工台（PWA）与 3D 星盘，Mac / Windows / iPad 实时看清星球脉冲、派单光流与 Session 卫星。
+  <strong>两种排序恰好相反：最顺手的模型（Opus &gt; Gemini &gt; 执行体）往往最稀缺，最能放开用的模型恰恰相反。</strong><br>
+  本项目基于开源项目 <a href="https://github.com/AFangTeam/TriBody-Agents">AFangTeam/TriBody-Agents</a> 深度扩展，升级为 <strong>五体多 Agent 协同中枢（中枢 Gemini + 三执行并行 Codex / Kimi / MiniMax + 高门槛顾问 Claude Opus）</strong>，内置免系统权限网页监工台（PWA）、深空 3D 星盘 HUD、智能自动路由与实盘日志追踪，Mac / Windows / iPad 浏览器开箱即用。
 </p>
+
+---
+
+## 本版本（五体增强版）核心用途与新增能力
+
+| 模块 | 用途与解决的问题 |
+|---|---|
+| **五体并行架构（1 中枢 + 3 执行 + 1 顾问）** | 在原三体基础上新增 **Kimi** 与 **MiniMax** 两个同生态位执行体，三颗执行星同轨道 1/3 相位均匀运转，可并行承接跨文件编码、数据处理、网页/游戏开发与单测。 |
+| **智能自动选人 & 故障转移（`--exec auto`）** | 支持 `--difficulty hard\|normal\|light` 按任务难度、模型能力与剩余额度自动挑选健康执行体；任一执行体额度回收（`<20%`）或执行失败时自动切换备用执行体。 |
+| **网页一键实盘派单 & 内嵌日志查看器** | 本机在「+ 新建任务」弹窗勾选即可后台真实拉起 CLI 执行并实时点亮星盘光流；任务「详情」弹窗直接查看并复制 `GET /api/runs/<run_id>/log` 运行日志（iPad 局域网端自动保持只读安全）。 |
+| **全自动 Token 记账 & 单次耗油排行** | 每次派单结束自动解析日志 Token 消耗写入「用量统计」，展示五体占比环形图、每日堆叠柱状图与近期单次任务 Token 明细。 |
+| **深空 3D 星盘 HUD（`/orbit`）** | 新增 140 颗 3D 球壳视差星尘背景、动态跟随活跃光流的浮动路由徽章、点击星球直看活跃任务进度条，适合副屏或 iPad 全屏常驻指挥。 |
+| **三执行只读会话采集 & 自愈护栏** | 支持 Codex / Kimi / MiniMax 本地会话元数据只读扫描（不读对话正文、零路径泄露）；窗口过期重置自动解除误熔断、超时幽灵卫星自动回收、日志自动轮转、支持 Python / Node / Web 多语言 SHA-256 验收白名单。 |
 
 ---
 
@@ -25,7 +38,7 @@
 
 ---
 
-## 三体如何分工（Opus 高门槛防榨干）
+## 五体如何分工（Opus 高门槛防榨干）
 
 | 角色 | 典型模型 | 负责什么 | 明确不干什么 | 额度护栏 |
 |---|---|---|---|---|
@@ -177,8 +190,11 @@ python3 -m tribody status
 # 3. 给执行星球挂上一颗运行中的 3D Session 卫星
 python3 -m tribody session S-01 --role executor --label "运行单元测试" --status running
 
-# 4. 点亮一条 中枢 -> 执行 的派单光流连线（或加 --exec codex --run --wait --verify-cmd 真实调度执行器并自动验真）
-python3 -m tribody dispatch --from hub --to executor --kind dispatch "实现 CSV 导出与单测"
+# 4. 智能自动选人派单（按难度与剩余额度自动挑 Codex / Kimi / MiniMax，支持失败自动切换）
+python3 -m tribody dispatch --exec auto --difficulty normal --run --wait "实现 CSV 导出与单测"
+
+# 或指定执行器派单（codex / kimi / minimax）
+python3 -m tribody dispatch --exec codex --run --wait --workspace . "实现 CSV 导出与单测"
 
 # 5.（可选）显式开启本机只读会话元数据采集（默认关闭，不读内容、不暴露路径）
 python3 -m tribody collect --once --enable

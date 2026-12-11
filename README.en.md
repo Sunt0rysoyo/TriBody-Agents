@@ -2,16 +2,27 @@
   <img src="assets/tribody-icon.png" alt="TriBody Agents icon" width="112" height="112">
 </p>
 
-<h1 align="center">TriBody Agents</h1>
+<h1 align="center">TriBody Agents · Five-Body Enhanced Edition</h1>
 
 <p align="center">
   <a href="README.md">简体中文</a> · English
 </p>
 
 <p align="center">
-  <strong>The two rankings are inverted: your sharpest models (Opus &gt; Gemini &gt; Codex) burn quota fastest, while your workhorse models (Codex &gt; Gemini &gt; Opus) are the opposite.</strong><br>
-  <strong>TriBody Agents</strong> pairs <strong>Hub coordination (Gemini / Antigravity) + heavy Executor delivery (Codex) + high-bar Advisor gates (Claude Opus)</strong> inside a zero-permission Web App (PWA) &amp; 3D Orbital HUD for Mac, Windows, and iPad.
+  <strong>The two rankings are inverted: your sharpest models (Opus &gt; Gemini &gt; Executors) burn quota fastest, while your workhorse models are the opposite.</strong><br>
+  Extended from <a href="https://github.com/AFangTeam/TriBody-Agents">AFangTeam/TriBody-Agents</a> into a <strong>Five-Body Multi-Agent Orchestration Hub (Hub Gemini + Triple Co-Executors Codex / Kimi / MiniMax + High-Bar Advisor Claude Opus)</strong> with a zero-permission PWA Cockpit, deep-space 3D Orbital HUD, smart auto-routing, and embedded run log inspection.
 </p>
+
+---
+
+## What's New in the Five-Body Enhanced Edition
+
+- **Triple Co-Executors (Codex / Kimi / MiniMax)**: Share one orbital track spaced 1/3 phase apart with independent quota rings, session satellites, and luminous dispatch/receipt/consult arcs.
+- **Smart Auto-Routing & Failover (`--exec auto --difficulty hard|normal|light`)**: Automatically picks the healthiest executor based on task difficulty and live quotas, failing over cleanly on recovery (`<20%`) or runtime failure.
+- **Web One-Click Live Dispatch & Run Log Viewer**: Dispatch live CLI runs right from the Cockpit modal (localhost only; LAN/iPad stays read-only) and inspect/copy execution logs directly inside Task Details (`GET /api/runs/<run_id>/log`).
+- **Automatic Token Accounting & Per-Run Breakdown**: Parses token usage from CLI runs into `Usage` analytics with role shares, daily stacked bars, and recent run token breakdown.
+- **Deep-Space 3D Orbit HUD (`/orbit`)**: 140-star 3D parallax starfield, dynamic route badges following active streams across all 5 planets, and active task progress bars inside planet HUD cards.
+- **Self-Healing Guardrails**: Metadata-only session collection for Codex, Kimi, and MiniMax; automatic reset-due unblocking; ghost satellite pruning; log rotation; and configurable multi-language verification allowlist.
 
 > **Language note:** This repository defaults to Simplified Chinese (`README.md` and the initial Web App view). Click **EN** in the top bar (or open `/?lang=en`) to switch the entire Cockpit and 3D Orbit to English at any time.
 
