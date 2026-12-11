@@ -1,10 +1,10 @@
 /* TriBody 3D Optical-Volume Orbital Visualizer
- * Renders three customizable planetary agents, pulsing activity rings,
+ * Renders five customizable planetary agents (Hub, Codex / Kimi / MiniMax co-executors, Advisor),
  * Bezier light-stream handoffs, and 3D orbiting session satellites.
  *
  * Performance architecture:
- * - Zero per-segment ctx.clip('evenodd'): uses a 4-bucket painter's algorithm
- *   interleaved around the 3 depth-sorted spheres with analytic ray-circle
+ * - Zero per-segment ctx.clip('evenodd'): uses an (N+1)-bucket painter's algorithm
+ *   interleaved around the N depth-sorted spheres with analytic ray-circle
  *   edge clipping and batched Canvas 2D strokes.
  * - Pre-baked sphere textures and radial glow sprites.
  * - Adaptive power-saving frame pacing (60fps dragging, 20-30fps focused,
@@ -18,6 +18,8 @@
   const DEFAULT_MODELS = {
     hub: { id: 'hub', name: 'Hub', provider: 'Gemini', role_en: 'Coordinate & Verify', role_zh: '中枢调度与验收', color: '#3B82F6', accent: '#7C3AED', radius: 0.59, at: [0, -0.20, 0] },
     executor: { id: 'executor', name: 'Executor', provider: 'Codex', role_en: 'Execute & Deliver', role_zh: '主力执行与交付', color: '#10A37F', accent: '#34D399', radius: 0.31, at: [0, -0.20, -1.35] },
+    kimi: { id: 'kimi', name: 'Kimi', provider: 'Kimi', role_en: 'Co-Execute & Deliver', role_zh: '协同执行与交付', color: '#6366F1', accent: '#A5B4FC', radius: 0.31, at: [0, -0.20, 1.35] },
+    minimax: { id: 'minimax', name: 'MiniMax', provider: 'MiniMax', role_en: 'Co-Execute & Deliver', role_zh: '协同执行与交付', color: '#F43F5E', accent: '#FDA4AF', radius: 0.31, at: [0, -0.20, 0.95] },
     advisor: { id: 'advisor', name: 'Advisor', provider: 'Claude', role_en: 'Consult on Gates', role_zh: '关键关口顾问', color: '#D97757', accent: '#FFB547', radius: 0.34, at: [0, 1.24, -0.10] },
   };
 
@@ -26,6 +28,45 @@
     const u = 1 - t;
     return a.map((v, i) => u * u * v + 2 * u * t * c[i] + t * t * b[i]);
   };
+
+  // Deep-space parallax starfield.
+  // Generated once from a seeded PRNG (mulberry32) so the field is deterministic and never flickers.
+  const STAR_COUNT = 140;
+  const STAR_RADIUS_MIN = 6.5;
+  const STAR_RADIUS_MAX = 14.0;
+  // Camera distance from the origin; larger than the shell radius so projected depth always stays positive.
+  const STAR_CAM_DIST = 30;
+  const STAR_TINTS = ['#e2f2ff', '#bae6fd', '#c7d2fe', '#fde68a'];
+  const STAR_SLATE = '#64748b';
+
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  const STARS = (() => {
+    const rand = mulberry32(0x7A1B0D1);
+    const list = [];
+    for (let i = 0; i < STAR_COUNT; i++) {
+      const cosTheta = rand() * 2 - 1;
+      const sinTheta = Math.sqrt(Math.max(0, 1 - cosTheta * cosTheta));
+      const phi = rand() * Math.PI * 2;
+      const radius = STAR_RADIUS_MIN + rand() * (STAR_RADIUS_MAX - STAR_RADIUS_MIN);
+      list.push({
+        pos: [radius * sinTheta * Math.cos(phi), radius * cosTheta, radius * sinTheta * Math.sin(phi)],
+        size: 0.6 + rand() * 1.2,
+        alpha: 0.22 + rand() * 0.56,
+        tint: STAR_TINTS[Math.min(STAR_TINTS.length - 1, Math.floor(rand() * STAR_TINTS.length))],
+      });
+    }
+    return list;
+  })();
 
   window.TriBodyOrbit = {
     mount(root, options = {}) {
@@ -121,8 +162,8 @@
       const lastRouteState = {};
       let lastActivePulses = null;
 
-      // 4 depth buckets interleaved around the 3 depth-sorted spheres
-      const buckets = [0, 1, 2, 3].map(() => ({ strokes: new Map(), dots: [] }));
+      // Depth buckets interleaved around the N depth-sorted spheres (N spheres -> N+1 buckets)
+      const buckets = Array.from({ length: Object.keys(models).length + 1 }, () => ({ strokes: new Map(), dots: [] }));
 
       for (const [id, m] of Object.entries(models)) {
         const b = document.createElement('button');
@@ -139,6 +180,8 @@
 
       const A = models.hub.at;
       const B = models.executor.at;
+      const D = models.kimi.at;
+      const E = models.minimax.at;
       const C = models.advisor.at;
 
       const mainOrbit = u => {
@@ -153,6 +196,12 @@
         receipt: u => bezier(B, [B[0] * 0.5, B[1] - 0.32, B[2] * 0.5], A)(u),
         consultHub: u => bezier(A, [-0.28, (A[1] + C[1]) * 0.52, -0.16], C)(u),
         consultExec: u => bezier(B, [B[0] * 0.35, 0.85, B[2] * 0.35], C)(u),
+        dispatchKimi: u => bezier(A, [D[0] * 0.5, D[1] + 0.34, D[2] * 0.5], D)(u),
+        receiptKimi: u => bezier(D, [D[0] * 0.5, D[1] - 0.32, D[2] * 0.5], A)(u),
+        consultKimi: u => bezier(D, [D[0] * 0.35, 0.85, D[2] * 0.35], C)(u),
+        dispatchMini: u => bezier(A, [E[0] * 0.5, E[1] + 0.34, E[2] * 0.5], E)(u),
+        receiptMini: u => bezier(E, [E[0] * 0.5, E[1] - 0.32, E[2] * 0.5], A)(u),
+        consultMini: u => bezier(E, [E[0] * 0.35, 0.85, E[2] * 0.35], C)(u),
       };
 
       function ring(center, r, tilt, turn = 0) {
@@ -233,10 +282,10 @@
       }
 
       function bucketOf(z) {
-        if (z > points[0].z) return 0;
-        if (z > points[1].z) return 1;
-        if (z > points[2].z) return 2;
-        return 3;
+        for (let i = 0; i < points.length; i++) {
+          if (z > points[i].z) return i;
+        }
+        return points.length;
       }
 
       function addStrokeSeg(bucketIdx, color, width, alpha, ax, ay, bx, by) {
@@ -342,9 +391,9 @@
         let angle = -2.3;
         let lz = 0.65;
         let phase = 0;
-        if (p.id === 'executor' && hubPt) {
+        if ((p.id === 'executor' || p.id === 'kimi' || p.id === 'minimax') && hubPt) {
           angle = Math.atan2(hubPt.y - p.y, hubPt.x - p.x);
-          const dist = Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]) || 1;
+          const dist = Math.hypot(m.at[0] - A[0], m.at[1] - A[1], m.at[2] - A[2]) || 1;
           lz = Math.max(-0.95, Math.min(0.95, (p.z - hubPt.z) / dist));
           phase = Math.round((lz + 1) * 16);
           lz = phase / 16 - 1;
@@ -472,8 +521,8 @@
         const m = models[id];
         const count = Math.min(sats.length, 6);
         const satRingR = m.radius + 0.24;
-        const tilt = id === 'hub' ? 0.55 : id === 'executor' ? -0.48 : 0.35;
-        const turn = id === 'hub' ? -0.35 : id === 'executor' ? 0.42 : 0.18;
+        const tilt = id === 'hub' ? 0.55 : id === 'executor' ? -0.48 : id === 'kimi' ? -0.42 : id === 'minimax' ? 0.48 : 0.35;
+        const turn = id === 'hub' ? -0.35 : id === 'executor' ? 0.42 : id === 'kimi' ? -0.30 : id === 'minimax' ? 0.24 : 0.18;
         const satPath = ring(m.at, satRingR, tilt, turn);
 
         drawCurve(satPath, w, h, m.accent, { alpha: 0.34, width: 0.9, dashed: true, samples: 44 });
@@ -493,7 +542,7 @@
       function drawLightStream(pathFn, color, src, tgt, w, h, phaseOffset = 0) {
         if (!linkActive(src, tgt)) return false;
         const light = document.documentElement.dataset.theme !== 'dark';
-        const ink = light ? ({ hub: '#2563eb', executor: '#059669', advisor: '#b45309' }[src] || color) : color;
+        const ink = light ? ({ hub: '#2563eb', executor: '#059669', kimi: '#4f46e5', minimax: '#e11d48', advisor: '#b45309' }[src] || color) : color;
         drawCurve(pathFn, w, h, ink, { alpha: light ? 0.14 : 0.16, width: 7.5, samples: 44 });
         drawCurve(pathFn, w, h, ink, { alpha: 0.78, width: 1.7, samples: 44 });
 
@@ -559,6 +608,47 @@
         }
       }
 
+      // Projects the 3D star shell with the same yaw/pitch camera as the planets so the field
+      // rotates in real 3D parallax while the user drags or orbits. No frame throttling, no degradation.
+      function drawStarfield(w, h) {
+        const isDark = document.documentElement.dataset.theme === 'dark';
+        const originX = w * 0.5 + panX;
+        const originY = h * 0.54 + panY;
+        ctx.save();
+        if (isDark) ctx.globalCompositeOperation = 'lighter';
+        for (let i = 0; i < STARS.length; i++) {
+          const s = STARS[i];
+          const vx = s.pos[0];
+          const vy = s.pos[1];
+          const vz = s.pos[2];
+          const cx = vx * cosYaw + vz * sinYaw;
+          const z1 = -vx * sinYaw + vz * cosYaw;
+          const cy = vy * cosPitch - z1 * sinPitch;
+          const cz = vy * sinPitch + z1 * cosPitch;
+          const depth = STAR_CAM_DIST + cz;
+          if (depth <= 1) continue;
+          const scale = baseScale / depth;
+          const x = originX + cx * scale;
+          const y = originY - cy * scale;
+          if (x < -12 || x > w + 12 || y < -12 || y > h + 12) continue;
+          const r = s.size * (STAR_CAM_DIST / depth);
+          const twinkle = 0.86 + 0.14 * Math.sin(clock / 1800 + i);
+          if (isDark) {
+            const sprite = getGlowSprite(s.tint, true);
+            const rad = r * 3.4;
+            ctx.globalAlpha = Math.min(1, s.alpha * twinkle);
+            ctx.drawImage(sprite, x - rad, y - rad, rad * 2, rad * 2);
+          } else {
+            ctx.globalAlpha = s.alpha * twinkle * 0.25;
+            ctx.fillStyle = STAR_SLATE;
+            ctx.beginPath();
+            ctx.arc(x, y, Math.max(0.5, r * 0.75), 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
+
       function draw() {
         const w = canvas.clientWidth;
         const h = canvas.clientHeight;
@@ -575,10 +665,15 @@
 
         updateCamera(w, h);
 
+        drawStarfield(w, h);
+
         const orbitPhase = (0.88 + clock / 44000) % 1;
         B.splice(0, 3, ...mainOrbit(orbitPhase));
+        // Three co-executors share the same orbit, evenly spaced 1/3 phase apart.
+        D.splice(0, 3, ...mainOrbit((orbitPhase + 1 / 3) % 1));
+        E.splice(0, 3, ...mainOrbit((orbitPhase + 2 / 3) % 1));
 
-        for (let i = 0; i < 4; i++) {
+        for (let i = 0; i < buckets.length; i++) {
           buckets[i].strokes.clear();
           buckets[i].dots.length = 0;
         }
@@ -587,6 +682,8 @@
         const light = !isDark;
         const blue = models.hub.color;
         const mint = models.executor.color;
+        const indigo = models.kimi.color;
+        const rose = models.minimax.color;
         const amber = models.advisor.color;
 
         points = Object.entries(models)
@@ -611,18 +708,51 @@
         }
         drawCurve(ring(C, 0.50, 0.08), w, h, amber, { alpha: 0.65, width: 1.1, samples: 40 });
         drawCurve(u => mainOrbit(orbitPhase - 0.14 + u * 0.14), w, h, mint, { alpha: 0.48, width: 2.1, samples: 20 });
+        drawCurve(u => mainOrbit(orbitPhase + 1 / 3 - 0.14 + u * 0.14), w, h, indigo, { alpha: 0.48, width: 2.1, samples: 20 });
+        drawCurve(u => mainOrbit(orbitPhase + 2 / 3 - 0.14 + u * 0.14), w, h, rose, { alpha: 0.48, width: 2.1, samples: 20 });
 
         // Base transfer guide arcs
         drawCurve(tracks.dispatch, w, h, blue, { alpha: 0.28, width: 1, samples: 36 });
         drawCurve(tracks.receipt, w, h, mint, { alpha: 0.28, width: 1, samples: 36 });
         drawCurve(tracks.consultHub, w, h, amber, { alpha: 0.22, width: 1, samples: 36 });
+        drawCurve(tracks.dispatchKimi, w, h, blue, { alpha: 0.20, width: 1, samples: 36 });
+        drawCurve(tracks.receiptKimi, w, h, indigo, { alpha: 0.20, width: 1, samples: 36 });
+        drawCurve(tracks.dispatchMini, w, h, blue, { alpha: 0.20, width: 1, samples: 36 });
+        drawCurve(tracks.receiptMini, w, h, rose, { alpha: 0.20, width: 1, samples: 36 });
 
-        // Active luminous transfer streams
-        const dispLit = drawLightStream(tracks.dispatch, blue, 'hub', 'executor', w, h, 0.0);
-        const recLit = drawLightStream(tracks.receipt, mint, 'executor', 'hub', w, h, 0.33);
-        const consLit = drawLightStream(tracks.consultHub, amber, 'hub', 'advisor', w, h, 0.62)
-          || drawLightStream(u => tracks.consultHub(1 - u), amber, 'advisor', 'hub', w, h, 0.18);
-        drawLightStream(tracks.consultExec, amber, 'executor', 'advisor', w, h, 0.45);
+        // Active luminous transfer streams.
+        // Every executor / co-executor / advisor route is tracked so the floating route
+        // badges can ride whichever Kimi / MiniMax / Codex / Advisor stream is lit right now.
+        const dispExecLit = drawLightStream(tracks.dispatch, blue, 'hub', 'executor', w, h, 0.0);
+        const recExecLit = drawLightStream(tracks.receipt, mint, 'executor', 'hub', w, h, 0.33);
+        const consHubLit = drawLightStream(tracks.consultHub, amber, 'hub', 'advisor', w, h, 0.62);
+        const consHubRevLit = consHubLit ? false : drawLightStream(u => tracks.consultHub(1 - u), amber, 'advisor', 'hub', w, h, 0.18);
+        const consExecLit = drawLightStream(tracks.consultExec, amber, 'executor', 'advisor', w, h, 0.45);
+        const dispKimiLit = drawLightStream(tracks.dispatchKimi, blue, 'hub', 'kimi', w, h, 0.21);
+        const recKimiLit = drawLightStream(tracks.receiptKimi, indigo, 'kimi', 'hub', w, h, 0.54);
+        const consKimiLit = drawLightStream(tracks.consultKimi, amber, 'kimi', 'advisor', w, h, 0.76);
+        const dispMiniLit = drawLightStream(tracks.dispatchMini, blue, 'hub', 'minimax', w, h, 0.12);
+        const recMiniLit = drawLightStream(tracks.receiptMini, rose, 'minimax', 'hub', w, h, 0.66);
+        const consMiniLit = drawLightStream(tracks.consultMini, amber, 'minimax', 'advisor', w, h, 0.88);
+
+        // Route badges dynamically ride the first lit stream of their family.
+        const dispatchTrack = dispExecLit ? tracks.dispatch
+          : dispKimiLit ? tracks.dispatchKimi
+            : dispMiniLit ? tracks.dispatchMini
+              : tracks.dispatch;
+        const receiptTrack = recExecLit ? tracks.receipt
+          : recKimiLit ? tracks.receiptKimi
+            : recMiniLit ? tracks.receiptMini
+              : tracks.receipt;
+        const consultTrack = consHubLit ? tracks.consultHub
+          : consHubRevLit ? (u => tracks.consultHub(1 - u))
+            : consExecLit ? tracks.consultExec
+              : consKimiLit ? tracks.consultKimi
+                : consMiniLit ? tracks.consultMini
+                  : tracks.consultHub;
+        const dispLit = dispExecLit || dispKimiLit || dispMiniLit;
+        const recLit = recExecLit || recKimiLit || recMiniLit;
+        const consLit = consHubLit || consHubRevLit || consExecLit || consKimiLit || consMiniLit;
 
         const nodeMeta = new Map();
         const nodesList = state?.nodes || [];
@@ -630,7 +760,7 @@
           const p = points[i];
           const m = models[p.id];
           const nodeData = nodesList.find(n => n.id === p.id);
-          const isWorking = !!(nodeData?.active || linkActive(p.id, 'executor') || linkActive('hub', p.id) || linkActive('advisor', p.id));
+          const isWorking = !!(nodeData?.active || (state?.links || []).some(l => l.active && (l.source === p.id || l.target === p.id)));
           const breath = isWorking ? 0.5 + 0.5 * Math.sin(clock / 950) : 0;
           nodeMeta.set(p.id, { nodeData, isWorking, breath });
 
@@ -654,7 +784,7 @@
           }
         }
 
-        // Painter's algorithm: Bucket 0 -> P0 -> Bucket 1 -> P1 -> Bucket 2 -> P2 -> Bucket 3
+        // Painter's algorithm: Bucket 0 -> P0 -> Bucket 1 -> P1 -> ... -> PN-1 -> Bucket N
         flushBucket(buckets[0], isDark);
         for (let i = 0; i < points.length; i++) {
           const p = points[i];
@@ -712,9 +842,9 @@
 
         // Update floating route badges via compositor-only transform
         const labelSpecs = [
-          ['dispatch', tracks.dispatch, 0.5, -18, dispLit],
-          ['receipt', tracks.receipt, 0.52, 18, recLit],
-          ['consult', tracks.consultHub, 0.52, -16, consLit],
+          ['dispatch', dispatchTrack, 0.5, -18, dispLit],
+          ['receipt', receiptTrack, 0.52, 18, recLit],
+          ['consult', consultTrack, 0.52, -16, consLit],
         ];
         for (const [key, fn, u, dy, isLit] of labelSpecs) {
           const el = routeEls[key];
@@ -765,6 +895,23 @@
           ? `<ul>${n.satellites.map(s => `<li><strong>${esc(s.id)}</strong> · ${esc(s.label)}</li>`).join('')}</ul>`
           : `<p class="empty-note">${t('orbitNoSat')}</p>`;
 
+        const activeTasks = Array.isArray(n.active_tasks) ? n.active_tasks : [];
+        const activeHtml = activeTasks.length
+          ? `<div class="orbit-active-tasks">
+              <h3>${t('orbitActiveTasks')}</h3>
+              <ul>
+                ${activeTasks.map(tk => {
+                  const pct = Math.max(0, Math.min(100, Number(tk?.progress) || 0));
+                  return `<li>
+                    <span class="orbit-task-title">${esc(tk?.title || tk?.task_id || '')}</span>
+                    <span class="orbit-task-bar"><i style="width:${pct}%"></i></span>
+                    <b class="orbit-task-pct">${pct}%</b>
+                  </li>`;
+                }).join('')}
+              </ul>
+            </div>`
+          : '';
+
         content.innerHTML = `
           <div class="orbit-card-heading">
             <h2>${esc(n.name)}${n.provider ? ` · ${esc(n.provider)}` : ''}</h2>
@@ -781,6 +928,7 @@
             <h3>${t('orbitSatHeading')}</h3>
             ${satsHtml}
           </div>
+          ${activeHtml}
           ${options.standalone ? '' : `
             <div class="orbit-actions">
               <button type="button" data-filter-role="${esc(n.id)}">${t('orbitFilterTasks')}</button>

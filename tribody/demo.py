@@ -42,6 +42,24 @@ def build_demo_snapshot(config: dict[str, Any], now_ts: float | None = None, lan
             "source": "demo",
             "synced_at": iso_now,
         },
+        "kimi": {
+            "remaining_pct": round(max(18.0, 71.6 - drift * 6.1), 1),
+            "burn_rate_pct_per_h": round(6.2 + 0.7 * math.sin(ts / 16.0), 1),
+            "eta_minutes": 690,
+            "resets_at": reset_5h,
+            "window_label": "5h window",
+            "source": "demo",
+            "synced_at": iso_now,
+        },
+        "minimax": {
+            "remaining_pct": round(max(16.0, 66.8 - drift * 5.4), 1),
+            "burn_rate_pct_per_h": round(5.4 + 0.6 * math.cos(ts / 20.0), 1),
+            "eta_minutes": 742,
+            "resets_at": reset_5h,
+            "window_label": "5h window",
+            "source": "demo",
+            "synced_at": iso_now,
+        },
         "advisor": {
             "remaining_pct": round(max(20.0, 56.5 - drift * 1.4), 1),
             "burn_rate_pct_per_h": round(1.8 + 0.2 * math.sin(ts / 24.0), 1),
@@ -60,6 +78,8 @@ def build_demo_snapshot(config: dict[str, Any], now_ts: float | None = None, lan
             {"session_id": "S-EXE-01", "role": "executor", "label": "实现 3D 星盘 Session 卫星", "status": "running", "task_id": "DEMO-01", "updated_at": iso_now},
             {"session_id": "S-EXE-02", "role": "executor", "label": "运行单元测试矩阵与检查", "status": "running", "task_id": "DEMO-02", "updated_at": iso_now},
             {"session_id": "S-EXE-03", "role": "executor", "label": "本地脚本压缩遥测日志", "status": "running", "task_id": "DEMO-03", "updated_at": iso_now},
+            {"session_id": "S-KIMI-01", "role": "kimi", "label": "并行开发遥测报表导出模块", "status": "running", "task_id": "DEMO-04", "updated_at": iso_now},
+            {"session_id": "S-MM-01", "role": "minimax", "label": "批量重构数据采集脚本", "status": "running", "task_id": "DEMO-05", "updated_at": iso_now},
             {"session_id": "S-ADV-01", "role": "advisor", "label": "关口 #1：把关暗色星盘视觉对比度", "status": "running", "task_id": "DEMO-01", "updated_at": iso_now},
         ]
     else:
@@ -69,6 +89,8 @@ def build_demo_snapshot(config: dict[str, Any], now_ts: float | None = None, lan
             {"session_id": "S-EXE-01", "role": "executor", "label": "Implement 3D orbit satellites", "status": "running", "task_id": "DEMO-01", "updated_at": iso_now},
             {"session_id": "S-EXE-02", "role": "executor", "label": "Run unit test matrix & lint", "status": "running", "task_id": "DEMO-02", "updated_at": iso_now},
             {"session_id": "S-EXE-03", "role": "executor", "label": "Compress telemetry benchmark logs", "status": "running", "task_id": "DEMO-03", "updated_at": iso_now},
+            {"session_id": "S-KIMI-01", "role": "kimi", "label": "Build telemetry report export module", "status": "running", "task_id": "DEMO-04", "updated_at": iso_now},
+            {"session_id": "S-MM-01", "role": "minimax", "label": "Batch-refactor data collector scripts", "status": "running", "task_id": "DEMO-05", "updated_at": iso_now},
             {"session_id": "S-ADV-01", "role": "advisor", "label": "Gate #1: Review dark HUD contrast", "status": "running", "task_id": "DEMO-01", "updated_at": iso_now},
         ]
 
@@ -127,6 +149,44 @@ def build_demo_snapshot(config: dict[str, Any], now_ts: float | None = None, lan
             "events": [
                 {"at": t_start, "detail": "预扣顾问关口（major_plan_fork）" if is_zh else "Reserved Advisor gate (major_plan_fork)"},
                 {"at": iso_now, "detail": "策略已确认并生效" if is_zh else "Policy approved and verified"},
+            ],
+            "created_at": t_start,
+            "updated_at": iso_now,
+        },
+        {
+            "task_id": "DEMO-04",
+            "title": "并行开发遥测报表导出模块（与 Codex 同生态位分工）" if is_zh else "Build telemetry report export in parallel (same niche as Codex)",
+            "project": "核心运行时" if is_zh else "Core Runtime",
+            "owner": "kimi",
+            "track": "track2",
+            "status": "in_progress",
+            "stage": "execute",
+            "progress": 45,
+            "notes": "Kimi 作为第二执行体与 Codex 并行啃重活，互不阻塞。" if is_zh else "Kimi works as a second executor in parallel with Codex, no blocking.",
+            "rework_count": 0,
+            "receipt_verified": None,
+            "events": [
+                {"at": t_start, "detail": "中枢向 Kimi 派发单轴任务单" if is_zh else "Hub dispatched single-axis brief to Kimi"},
+                {"at": iso_now, "detail": "导出模块编码与单测编写中" if is_zh else "Export module coding & unit tests in progress"},
+            ],
+            "created_at": t_start,
+            "updated_at": iso_now,
+        },
+        {
+            "task_id": "DEMO-05",
+            "title": "批量重构数据采集脚本（MiniMax 第三执行体）" if is_zh else "Batch-refactor data collectors (MiniMax as third executor)",
+            "project": "核心运行时" if is_zh else "Core Runtime",
+            "owner": "minimax",
+            "track": "track2",
+            "status": "in_progress",
+            "stage": "execute",
+            "progress": 32,
+            "notes": "MiniMax 与 Codex、Kimi 同生态位并行执行。" if is_zh else "MiniMax executes in parallel, same niche as Codex & Kimi.",
+            "rework_count": 0,
+            "receipt_verified": None,
+            "events": [
+                {"at": t_start, "detail": "中枢向 MiniMax 派发单轴任务单" if is_zh else "Hub dispatched single-axis brief to MiniMax"},
+                {"at": iso_now, "detail": "采集脚本重构与回归测试中" if is_zh else "Collector refactor & regression tests running"},
             ],
             "created_at": t_start,
             "updated_at": iso_now,
@@ -193,6 +253,28 @@ def build_demo_snapshot(config: dict[str, Any], now_ts: float | None = None, lan
             "receipt_hash": "sha256:demo9f4c2b81",
             "at": iso_now,
         },
+        {
+            "event_id": "EV-DEMO-4",
+            "source": "hub",
+            "target": "kimi",
+            "kind": "dispatch",
+            "summary": "派发单轴任务：遥测报表导出模块与单元测试" if is_zh else "Dispatched single-axis brief: telemetry export module + unit tests",
+            "status": "active",
+            "task_id": "DEMO-04",
+            "receipt_hash": None,
+            "at": iso_now,
+        },
+        {
+            "event_id": "EV-DEMO-5",
+            "source": "hub",
+            "target": "minimax",
+            "kind": "dispatch",
+            "summary": "派发单轴任务：批量重构数据采集脚本" if is_zh else "Dispatched single-axis brief: batch-refactor data collectors",
+            "status": "active",
+            "task_id": "DEMO-05",
+            "receipt_hash": None,
+            "at": iso_now,
+        },
     ]
 
     gates = [
@@ -228,23 +310,29 @@ def build_demo_tokens(days: int = 7) -> dict[str, Any]:
         idx = days - offset
         hub = 180_000 + (idx * 37_000) % 140_000
         executor = 640_000 + (idx * 91_000) % 380_000
+        kimi = 320_000 + (idx * 53_000) % 260_000
+        minimax = 210_000 + (idx * 41_000) % 190_000
         advisor = 42_000 + (idx * 19_000) % 55_000
         series.append({
             "date": d.isoformat(),
             "label": d.strftime("%m-%d"),
             "hub": hub,
             "executor": executor,
+            "kimi": kimi,
+            "minimax": minimax,
             "advisor": advisor,
-            "total": hub + executor + advisor,
+            "total": hub + executor + kimi + minimax + advisor,
         })
     totals = {
         "hub": sum(r["hub"] for r in series),
         "executor": sum(r["executor"] for r in series),
+        "kimi": sum(r["kimi"] for r in series),
+        "minimax": sum(r["minimax"] for r in series),
         "advisor": sum(r["advisor"] for r in series),
     }
     grand = sum(totals.values())
     totals["total"] = grand
-    shares = {k: (totals[k] / grand if grand else 0.0) for k in ("hub", "executor", "advisor")}
+    shares = {k: (totals[k] / grand if grand else 0.0) for k in ("hub", "executor", "kimi", "minimax", "advisor")}
     return {
         "days": days,
         "totals": totals,

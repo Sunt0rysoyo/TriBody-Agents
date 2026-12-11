@@ -115,17 +115,20 @@
     $('quotaGrid').innerHTML = nodes.map(n => {
       const burn = typeof n.burn_rate_pct_per_h === 'number' ? `−${n.burn_rate_pct_per_h.toFixed(1)}%/h` : '—';
       const eta = typeof n.eta_minutes === 'number' ? (n.eta_minutes >= 60 ? `${(n.eta_minutes / 60).toFixed(1)}h` : `${n.eta_minutes}m`) : '—';
-      const resetTxt = formatCountdown(n.resets_at);
-      const pKey = { normal: 'pressureNormal', warning: 'pressureWarning', critical: 'pressureCritical' }[n.pressure] || 'pressureUnknown';
+      const resetMs = n.resets_at ? Date.parse(n.resets_at) : NaN;
+      const resetDue = Number.isFinite(resetMs) && resetMs <= Date.now();
+      const resetTxt = resetDue ? t('resetRecalibrate') : formatCountdown(n.resets_at);
+      const pressure = resetDue ? 'reset_due' : (n.pressure || 'unknown');
+      const pKey = { normal: 'pressureNormal', warning: 'pressureWarning', critical: 'pressureCritical', reset_due: 'resetRecalibrate' }[pressure] || 'pressureUnknown';
       return `
-        <article class="quota-card" style="--card-accent:${esc(n.color)}">
+        <article class="quota-card${resetDue ? ' is-reset-due' : ''}" style="--card-accent:${esc(n.color)}">
           <div class="quota-head">
             <div class="quota-name">
               <span class="role-orb"></span>
               <strong>${esc(n.name)}</strong>
               <small>${esc(n.provider || (lang === 'zh' ? n.role_zh : n.role_en))}</small>
             </div>
-            <span class="pressure-tag" data-pressure="${esc(n.pressure)}">${t(pKey)}</span>
+            <span class="pressure-tag" data-pressure="${esc(pressure)}">${t(pKey)}</span>
           </div>
           <div class="quota-ring-layout">
             ${svgRing(n.remaining_pct, n.color, n.pressure)}
@@ -264,6 +267,9 @@
     const roles = state?.config?.roles || {};
     const q = filterQuery.trim().toLowerCase();
     const ro = !!state?.read_only_client;
+    const doneCount = (state?.tasks || []).filter(task => task.status === 'done').length;
+    const clearDoneBtn = $('clearDoneBtn');
+    if (clearDoneBtn) clearDoneBtn.hidden = ro || !!state?.is_demo || doneCount === 0;
     const tasks = (state?.tasks || []).filter(task => {
       if (filterStatus !== 'all' && task.status !== filterStatus) return false;
       if (filterRole && task.owner !== filterRole) return false;
@@ -328,10 +334,53 @@
     }).join('');
   }
 
+  const RUN_TAG_RE = /\[(RUN-[A-F0-9]{6,16})\]/;
+  let runLogToken = 0;
+
+  // Resolve the run that produced this task: explicit last_run_id first,
+  // otherwise the newest dispatch for the task whose summary carries a [RUN-XXXXXXXX] tag.
+  function resolveRunId(task) {
+    if (!task) return null;
+    const direct = String(task.last_run_id || '').trim();
+    if (direct) return direct;
+    let best = null;
+    let bestTs = null;
+    for (const d of (state?.dispatches || [])) {
+      if (!d || d.task_id !== task.task_id) continue;
+      const m = String(d.summary || '').match(RUN_TAG_RE);
+      if (!m) continue;
+      const ts = Date.parse(d.at || '');
+      const stamp = Number.isFinite(ts) ? ts : null;
+      if (best === null || (stamp !== null && (bestTs === null || stamp > bestTs))) {
+        best = m[1];
+        bestTs = stamp;
+      }
+    }
+    return best;
+  }
+
+  async function loadRunLog(runId, token) {
+    const box = $('taskRunLogBox');
+    if (!box || !runId) return;
+    try {
+      const data = await api(`/api/runs/${encodeURIComponent(runId)}/log`);
+      if (token !== runLogToken || !box.isConnected) return;
+      const log = typeof data?.log === 'string' ? data.log : '';
+      box.textContent = log.trim() ? log : t('detailLogEmpty');
+      box.classList.toggle('is-empty', !log.trim());
+    } catch {
+      if (token !== runLogToken || !box.isConnected) return;
+      box.textContent = t('detailLogEmpty');
+      box.classList.add('is-empty');
+    }
+  }
+
   function openTaskDetail(taskId) {
     const task = (state?.tasks || []).find(x => x.task_id === taskId);
     if (!task) return;
     inspectedTask = task;
+    const logToken = ++runLogToken;
+    const runId = resolveRunId(task);
     const roles = state?.config?.roles || {};
     $('detailHeading').textContent = `${task.task_id} · ${task.title}`;
     const evHtml = (task.events || []).length
@@ -347,8 +396,18 @@
       ${task.notes ? `<p style="font-size:13px;line-height:1.5;margin:0 0 12px">${esc(task.notes)}</p>` : ''}
       <h3 style="font-size:12px;color:var(--ink-3);margin:0 0 8px">${t('detailEvents')}</h3>
       ${evHtml}
+      ${runId ? `
+        <div class="run-log-section">
+          <div class="run-log-head">
+            <h3>${esc(t('detailRunLog'))}</h3>
+            <button type="button" class="ghost" data-copy-log>${esc(t('detailCopyLog'))}</button>
+          </div>
+          <pre id="taskRunLogBox" class="run-log-box">Loading…</pre>
+        </div>
+      ` : ''}
     `;
     $('taskDetailDialog').showModal();
+    if (runId) loadRunLog(runId, logToken);
   }
 
   function renderFeeds() {
@@ -386,7 +445,7 @@
     const roles = state?.config?.roles || {};
     const form = $('rolesForm');
     if (form.dataset.bound === '1' && document.activeElement?.closest('#rolesForm')) return;
-    form.innerHTML = ['hub', 'executor', 'advisor'].map(id => {
+    form.innerHTML = ['hub', 'executor', 'kimi', 'minimax', 'advisor'].map(id => {
       const r = roles[id] || {};
       return `
         <div class="role-edit-card">
@@ -429,24 +488,60 @@
     orbitScene.update(state?.orbit);
   }
 
+  // Per-task token breakdown for the most recent runs (live mode only; demo returns an empty list).
+  function renderRecentRuns(runs) {
+    const wrap = $('recentRunsWrap');
+    if (!wrap) return;
+    const rows = (Array.isArray(runs) ? runs : []).filter(r => r && r.task_id);
+    if (!rows.length) {
+      wrap.hidden = true;
+      wrap.innerHTML = '';
+      return;
+    }
+    const roles = state?.config?.roles || {};
+    wrap.hidden = false;
+    wrap.innerHTML = `
+      <h3>${t('usageRecentRuns')}</h3>
+      <div class="recent-runs-list">
+        ${rows.map(r => {
+          const color = roles[r.owner]?.color || '#22d3ee';
+          return `
+            <div class="recent-run-row" style="--run-color:${esc(color)}">
+              <i class="recent-run-dot"></i>
+              <span class="recent-run-title">${esc(r.title || r.task_id)}</span>
+              <b class="recent-run-tokens">${compact(r.tokens_used)} tok</b>
+              <span class="recent-run-ago">${formatAgo(r.updated_at || r.at)}</span>
+              <button type="button" class="ghost" data-inspect-task="${esc(r.task_id)}">${t('inspectBtn')}</button>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
   async function loadTokens() {
     try {
       const data = await api(`/api/tokens?days=${tokenDays}`);
       const hasData = (data.series || []).length > 0 && (data.totals?.total || 0) > 0;
       $('usageEmpty').hidden = hasData;
       $('usageCharts').hidden = !hasData;
+      renderRecentRuns(data.recent_runs);
       if (!hasData) return;
 
       const roles = state?.config?.roles || {};
-      const ids = ['hub', 'executor', 'advisor'];
+      const ids = ['hub', 'executor', 'kimi', 'minimax', 'advisor'];
       const colors = {
         hub: roles.hub?.color || '#3B82F6',
         executor: roles.executor?.color || '#10A37F',
+        kimi: roles.kimi?.color || '#6366F1',
+        minimax: roles.minimax?.color || '#F43F5E',
         advisor: roles.advisor?.color || '#D97757',
       };
       const names = {
         hub: roles.hub?.name || 'Hub',
         executor: roles.executor?.name || 'Executor',
+        kimi: roles.kimi?.name || 'Kimi',
+        minimax: roles.minimax?.name || 'MiniMax',
         advisor: roles.advisor?.name || 'Advisor',
       };
 
@@ -670,6 +765,14 @@
       try { await navigator.clipboard.writeText(copyBtn.dataset.copyText); showToast(t('copied')); } catch {}
       return;
     }
+    const logBtn = e.target.closest('[data-copy-log]');
+    if (logBtn) {
+      const logBox = $('taskRunLogBox');
+      const text = logBox ? logBox.textContent : '';
+      if (!text) return;
+      try { await navigator.clipboard.writeText(text); showToast(t('copied')); } catch {}
+      return;
+    }
     const inspectBtn = e.target.closest('[data-inspect-task]');
     if (inspectBtn) {
       toggleMenuBar(false);
@@ -711,14 +814,52 @@
   $('newTaskBtn').onclick = () => $('newTaskDialog').showModal();
   document.querySelectorAll('[data-close-modal]').forEach(btn => { btn.onclick = () => btn.closest('dialog').close(); });
 
+  // One-click live dispatch: reveal executor / difficulty options only when the checkbox is on.
+  const syncDispatchOptions = () => { $('dispatchExecOptions').hidden = !$('taskRunNow').checked; };
+  $('taskRunNow').onchange = syncDispatchOptions;
+  syncDispatchOptions();
+
   $('newTaskForm').onsubmit = async e => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    if (state?.is_demo) await api('/api/demo/toggle', { method: 'POST', body: JSON.stringify({ enabled: false }) });
-    await api('/api/tasks', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
+    const title = String(fd.get('title') || '').trim();
+    const project = String(fd.get('project') || 'default');
+    const notes = String(fd.get('notes') || '').trim();
+    try {
+      if (state?.is_demo) await api('/api/demo/toggle', { method: 'POST', body: JSON.stringify({ enabled: false }) });
+      if (fd.get('run_now')) {
+        await api('/api/dispatch/exec', {
+          method: 'POST',
+          body: JSON.stringify({
+            title,
+            project,
+            prompt: notes ? `${title}\n\n${notes}` : title,
+            executor: String(fd.get('executor') || 'auto'),
+            difficulty: String(fd.get('difficulty') || 'normal'),
+          }),
+        });
+        showToast(t('dispatchedLive'));
+      } else {
+        await api('/api/tasks', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
+      }
+    } catch (err) {
+      showToast(err.message);
+      return;
+    }
     e.target.reset();
+    syncDispatchOptions();
     $('newTaskDialog').close();
     await refresh();
+  };
+
+  $('clearDoneBtn').onclick = async () => {
+    try {
+      await api('/api/tasks/clear-done', { method: 'POST', body: JSON.stringify({}) });
+      showToast(t('clearedDone'));
+      await refresh();
+    } catch (err) {
+      showToast(err.message);
+    }
   };
 
   $('quotaForm').onsubmit = async e => {
@@ -750,7 +891,7 @@
   $('saveRolesBtn').onclick = async () => {
     const fd = new FormData($('rolesForm'));
     const roles = {};
-    for (const id of ['hub', 'executor', 'advisor']) {
+    for (const id of ['hub', 'executor', 'kimi', 'minimax', 'advisor']) {
       roles[id] = { name: String(fd.get(`${id}_name`) || id).trim(), provider: String(fd.get(`${id}_provider`) || '').trim() };
     }
     await api('/api/config', { method: 'POST', body: JSON.stringify({ roles }) });

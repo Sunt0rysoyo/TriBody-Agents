@@ -22,12 +22,12 @@ from pathlib import Path
 from tribody.collectors import InboxCollector, collect_local_sessions_metadata
 from tribody.config import load_config
 from tribody.demo import build_demo_snapshot, build_demo_tokens
-from tribody.executor import dispatch_to_executor
+from tribody.executor import dispatch_to_executor, _extract_token_usage
 from tribody.orbit import project_orbit
-from tribody.routing import evaluate_routing, reserve_advisor_gate
+from tribody.routing import choose_auto_executor, evaluate_routing, reserve_advisor_gate
 from tribody.server import TriBodyApp, make_handler
 from tribody.store import TriBodyStore
-from tribody.verify import create_receipt, verify_receipt
+from tribody.verify import create_receipt, resolve_allowed_prefixes, verify_receipt
 
 
 class TriBodyCoreTests(unittest.TestCase):
@@ -39,6 +39,25 @@ class TriBodyCoreTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
+
+    def test_add_token_usage_and_token_parsing(self) -> None:
+        row = self.store.add_token_usage("kimi", 125, "2026-12-11")
+        self.store.add_token_usage("executor", 25, "2026-12-11")
+        self.assertEqual(row["kimi"], 125)
+        saved = self.store.get_tokens(1)["series"][0]
+        self.assertEqual(saved["total"], 150)
+        self.assertEqual(_extract_token_usage("tokens used\n7,589", "x"), 7589)
+        self.assertEqual(_extract_token_usage("total_tokens: 1234", "x"), 1234)
+        self.assertGreaterEqual(_extract_token_usage("no count", "prompt"), 100)
+
+    def test_coexecutor_recovery_suggests_all_healthy_executors(self) -> None:
+        now = dt.datetime.now(dt.timezone.utc)
+        iso = now.isoformat().replace("+00:00", "Z")
+        quotas = {role: {"remaining_pct": 70.0, "synced_at": iso} for role in ("hub", "executor", "kimi", "minimax", "advisor")}
+        quotas["kimi"]["remaining_pct"] = 5.0
+        result = evaluate_routing(quotas, [], self.config, now=now)
+        self.assertIn("Executor", result["summary_en"])
+        self.assertIn("MiniMax", result["summary_en"])
 
     def test_dynamic_routing_tiers(self) -> None:
         now = dt.datetime.now(dt.timezone.utc)
@@ -67,6 +86,26 @@ class TriBodyCoreTests(unittest.TestCase):
         self.assertEqual(r4["tier"], "hub_thin_breaker")
         self.assertEqual(r4["gate_budget"]["limit"], 0)
 
+    def test_auto_executor_difficulty_and_recovery(self) -> None:
+        cfg = {"executors": {"codex": {"role": "executor"}, "kimi": {"role": "kimi"}, "minimax": {"role": "minimax"}}, "routing": {"executor_recovery_threshold_pct": 20}}
+        self.assertEqual(choose_auto_executor(cfg, {}, "hard")["executor"], "kimi")
+        self.assertEqual(choose_auto_executor(cfg, {}, "normal")["executor"], "codex")
+        self.assertEqual(choose_auto_executor(cfg, {}, "light")["executor"], "minimax")
+        q = {"executor": {"remaining_pct": 5}, "minimax": {"remaining_pct": 80}, "kimi": {"remaining_pct": 60}}
+        self.assertEqual(choose_auto_executor(cfg, q, "normal")["executor"], "minimax")
+
+    def test_reset_due_unblocks_advisor_circuit_breaker(self) -> None:
+        now = dt.datetime.now(dt.timezone.utc)
+        quota = {"advisor": {"remaining_pct": 1, "resets_at": (now - dt.timedelta(seconds=1)).isoformat()}}
+        result = evaluate_routing(quota, [], self.config, now=now)
+        self.assertEqual(result["gate_budget"]["mode"], "unknown_quota")
+        self.assertIn("advisor", result["reset_due_roles"])
+
+    def test_resolve_allowed_prefixes(self) -> None:
+        prefixes = resolve_allowed_prefixes({"verification": {"extra_allowed_prefixes": ["npm test"]}})
+        self.assertIn("python3 -m unittest", prefixes)
+        self.assertIn("npm test", prefixes)
+
     def test_advisor_gate_idempotency_and_cap(self) -> None:
         self.store.set_quota("advisor", remaining_pct=85.0)
         r1 = reserve_advisor_gate(self.store, "ev-1", "visual_or_tone", "Check dark theme")
@@ -88,15 +127,59 @@ class TriBodyCoreTests(unittest.TestCase):
         snap = build_demo_snapshot(self.config)
         orbit = project_orbit(snap)
         self.assertTrue(orbit["is_demo"])
-        self.assertEqual(len(orbit["nodes"]), 3)
+        self.assertEqual(len(orbit["nodes"]), 5)
         by_id = {n["id"]: n for n in orbit["nodes"]}
         self.assertGreaterEqual(by_id["executor"]["concurrent"], 2)
+        self.assertGreaterEqual(by_id["kimi"]["concurrent"], 1)
+        self.assertGreaterEqual(by_id["minimax"]["concurrent"], 1)
         self.assertIsNotNone(by_id["hub"]["resets_at"])
         self.assertTrue(any(l["source"] == "hub" and l["target"] == "executor" and l["active"] for l in orbit["links"]))
+        self.assertTrue(any(l["source"] == "hub" and l["target"] == "kimi" and l["active"] for l in orbit["links"]))
+        self.assertTrue(any(l["source"] == "hub" and l["target"] == "minimax" and l["active"] for l in orbit["links"]))
 
         tokens = build_demo_tokens(14)
         self.assertEqual(len(tokens["series"]), 14)
         self.assertAlmostEqual(sum(tokens["shares"].values()), 1.0, places=5)
+
+    def test_orbit_prunes_old_run_satellites(self) -> None:
+        now = dt.datetime.now(dt.timezone.utc)
+        snap = {"config": self.config, "quotas": {}, "sessions": [
+            {"session_id": "RUN-ABCDEF", "role": "executor", "status": "running", "updated_at": (now - dt.timedelta(minutes=31)).isoformat()},
+            {"session_id": "RUN-ABC123", "role": "executor", "status": "running", "updated_at": now.isoformat()},
+        ], "tasks": [], "dispatches": [], "is_demo": False}
+        orbit = project_orbit(snap)
+        ids = [sat["id"] for node in orbit["nodes"] if node["id"] == "executor" for sat in node["satellites"]]
+        self.assertNotIn("RUN-ABCDEF", ids)
+        self.assertIn("RUN-ABC123", ids)
+
+    def test_orbit_active_tasks_and_recent_token_runs(self) -> None:
+        first = self.store.create_task("Tracked", owner="executor", project="demo")
+        self.store.update_task(first["task_id"], tokens_used=321, last_run_id="RUN-ONE")
+        self.store.create_task("Finished", owner="executor", status="done")
+        recent = self.store.get_recent_token_runs()
+        self.assertEqual(recent[0]["tokens_used"], 321)
+        self.assertEqual(recent[0]["last_run_id"], "RUN-ONE")
+        snap = {"config": self.config, "quotas": {}, "sessions": [], "tasks": self.store.get_tasks(), "dispatches": [], "is_demo": False}
+        node = next(n for n in project_orbit(snap)["nodes"] if n["id"] == "executor")
+        self.assertEqual(node["active_tasks"][0]["task_id"], first["task_id"])
+        self.assertEqual(len(node["active_tasks"]), 1)
+
+    def test_clear_completed_tasks(self) -> None:
+        self.store.create_task("Keep", owner="hub")
+        self.store.create_task("Remove", owner="hub", status="done")
+        self.assertEqual(self.store.clear_completed_tasks(), 1)
+        self.assertEqual([t["title"] for t in self.store.get_tasks()], ["Keep"])
+
+    def test_clear_done_post_endpoint(self) -> None:
+        app = TriBodyApp(self.data_dir)
+        app.store.create_task("Completed", owner="hub", status="done")
+        handler = object.__new__(make_handler(app))
+        handler.path = "/api/tasks/clear-done"
+        handler.client_address = ("127.0.0.1", 1)
+        handler._read_json_body = lambda: {}
+        handler._send_json = Mock()
+        handler.do_POST()
+        self.assertEqual(handler._send_json.call_args.args[0], {"ok": True, "removed": 1})
 
     def test_zero_permission_inbox_collector(self) -> None:
         inbox = InboxCollector(self.store)
@@ -615,6 +698,28 @@ if (-not $failed) { throw "Empty stubs must fail" }
         dummy.client_address = ("127.0.0.1", 54321)
         self.assertTrue(dummy._is_loopback())
 
+    def test_dispatch_exec_rejects_empty_prompt_and_read_only_lan(self) -> None:
+        app = TriBodyApp(self.data_dir, listen_host="0.0.0.0", read_only_lan=True)
+        handler_cls = make_handler(app)
+        dummy = object.__new__(handler_cls)
+        dummy.path = "/api/dispatch/exec"
+        dummy.client_address = ("127.0.0.1", 1)
+        dummy._read_json_body = lambda: {"prompt": "  "}
+        dummy._send_json = Mock()
+        dummy.do_POST()
+        self.assertEqual(dummy._send_json.call_args.args[1], 400)
+        dummy.client_address = ("192.168.1.9", 2)
+        dummy._send_json.reset_mock()
+        dummy.do_POST()
+        self.assertEqual(dummy._send_json.call_args.args[1], 403)
+
+    def test_tokens_endpoint_recent_runs(self) -> None:
+        app = TriBodyApp(self.data_dir)
+        task = app.store.create_task("Run record", owner="executor", project="alpha")
+        app.store.update_task(task["task_id"], tokens_used=55, last_run_id="RUN-55")
+        result = app.tokens()
+        self.assertEqual(result["recent_runs"][0]["task_id"], task["task_id"])
+
     def test_http_server_endpoints_and_pwa_assets(self) -> None:
         app = TriBodyApp(self.data_dir, demo_mode=False, listen_host="0.0.0.0", listen_port=8765, read_only_lan=True)
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
@@ -628,6 +733,20 @@ if (-not $failed) { throw "Empty stubs must fail" }
                 body = json.loads(resp.read().decode())
                 self.assertTrue(body["ok"])
                 self.assertFalse(body["read_only_client"])
+
+            runs = self.data_dir / "runs"
+            runs.mkdir(exist_ok=True)
+            (runs / "RUN-ABCDEF.log").write_text("run output", encoding="utf-8")
+            with urllib.request.urlopen(f"{base}/api/runs/RUN-ABCDEF/log", timeout=5) as resp:
+                body = json.loads(resp.read().decode())
+                self.assertEqual(body["log"], "run output")
+                self.assertFalse(body["truncated"])
+            with self.assertRaises(urllib.error.HTTPError) as missing:
+                urllib.request.urlopen(f"{base}/api/runs/RUN-AAAAAA/log", timeout=5)
+            self.assertEqual(missing.exception.code, 404)
+            with self.assertRaises(urllib.error.HTTPError) as traversal:
+                urllib.request.urlopen(f"{base}/api/runs/RUN-%2E%2E%2Fsecret/log", timeout=5)
+            self.assertEqual(traversal.exception.code, 400)
 
             with urllib.request.urlopen(f"{base}/api/remote-info", timeout=5) as resp:
                 info = json.loads(resp.read().decode())

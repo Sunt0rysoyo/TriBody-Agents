@@ -42,6 +42,16 @@ def project_orbit(snapshot: dict[str, Any]) -> dict[str, Any]:
         for s in sessions:
             if s.get("role") == role_id and s.get("status") == "running":
                 sid = str(s.get("session_id") or "")
+                if sid.startswith("RUN-") and not is_demo:
+                    stamp = s.get("updated_at")
+                    try:
+                        updated = dt.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+                        if updated.tzinfo is None:
+                            updated = updated.replace(tzinfo=dt.timezone.utc)
+                        if (now - updated).total_seconds() > 1800:
+                            continue
+                    except (TypeError, ValueError):
+                        continue
                 if sid and sid not in seen_ids:
                     seen_ids.add(sid)
                     sats.append({
@@ -70,6 +80,8 @@ def project_orbit(snapshot: dict[str, Any]) -> dict[str, Any]:
 
         synced_at = q.get("synced_at")
         reliability = "demo" if is_demo else ("live" if _is_fresh(synced_at, now, 3600) else ("stale" if synced_at else "unconfigured"))
+        active_tasks = [{key: t.get(key) for key in ("task_id", "title", "status", "stage", "progress", "last_run_id")}
+                        for t in tasks if t.get("owner") == role_id and t.get("status") != "done"][:4]
 
         nodes.append({
             "id": role_id,
@@ -92,6 +104,7 @@ def project_orbit(snapshot: dict[str, Any]) -> dict[str, Any]:
             "concurrent": len(sats),
             "satellites": sats[:8],
             "active": len(sats) > 0,
+            "active_tasks": active_tasks,
         })
 
     links: list[dict[str, Any]] = []

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import re
 import socket
 import threading
 import urllib.parse
@@ -15,8 +16,9 @@ from typing import Any
 from .collectors import InboxCollector, collect_local_sessions_metadata
 from .config import _configure_console_utf8, load_config, repo_root, resolve_data_dir, save_config
 from .demo import build_demo_snapshot, build_demo_tokens
+from .executor import dispatch_to_executor, resolve_executor_role
 from .orbit import project_orbit
-from .routing import evaluate_routing, reserve_advisor_gate
+from .routing import choose_auto_executor, evaluate_routing, reserve_advisor_gate
 from .store import TriBodyStore, utc_now
 
 
@@ -120,8 +122,12 @@ class TriBodyApp:
         days = max(1, min(90, int(days)))
         use_demo = self.demo_mode if force_demo is None else force_demo
         if use_demo:
-            return build_demo_tokens(days)
-        return self.store.get_tokens(days)
+            result = build_demo_tokens(days)
+            result["recent_runs"] = []
+            return result
+        result = self.store.get_tokens(days)
+        result["recent_runs"] = self.store.get_recent_token_runs(limit=12)
+        return result
 
 
 def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
@@ -181,6 +187,23 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
+            run_match = re.fullmatch(r"/api/runs/(.*)/log", path)
+            if run_match:
+                run_id = run_match.group(1)
+                if not re.fullmatch(r"RUN-[A-F0-9]{6,16}", run_id):
+                    self._send_json({"ok": False, "error": "invalid_run_id"}, HTTPStatus.BAD_REQUEST)
+                    return
+                runs_root = (app.data_dir / "runs").resolve()
+                log_path = (runs_root / f"{run_id}.log").resolve()
+                if not log_path.is_relative_to(runs_root):
+                    self._send_json({"ok": False, "error": "invalid_run_id"}, HTTPStatus.BAD_REQUEST)
+                    return
+                if not log_path.is_file():
+                    self._send_json({"ok": False, "error": "not_found"}, HTTPStatus.NOT_FOUND)
+                    return
+                text = log_path.read_text(encoding="utf-8", errors="replace")
+                self._send_json({"ok": True, "run_id": run_id, "log": text[-16384:], "truncated": len(text) > 16384})
+                return
             qs = urllib.parse.parse_qs(parsed.query)
             demo_q = qs.get("demo", [None])[0]
             lang_q = qs.get("lang", [None])[0]
@@ -284,6 +307,40 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                     )
                     self._send_json({"ok": True, "task": task}, HTTPStatus.CREATED)
                     return
+                if path == "/api/tasks/clear-done":
+                    removed = app.store.clear_completed_tasks()
+                    self._send_json({"ok": True, "removed": removed})
+                    return
+                if path == "/api/dispatch/exec":
+                    prompt = str(body.get("prompt") or "").strip()
+                    title = str(body.get("title") or "").strip()
+                    project = str(body.get("project") or "default").strip()
+                    executor_name = str(body.get("executor") or "auto").strip()
+                    difficulty = str(body.get("difficulty") or "normal").strip()
+                    workspace_raw = str(body.get("workspace") or "").strip()
+                    if not prompt:
+                        self._send_json({"ok": False, "error": "prompt is required"}, HTTPStatus.BAD_REQUEST)
+                        return
+                    if difficulty not in ("hard", "normal", "light"):
+                        self._send_json({"ok": False, "error": "difficulty must be hard, normal, or light"}, HTTPStatus.BAD_REQUEST)
+                        return
+                    workspace = Path(workspace_raw).expanduser().resolve() if workspace_raw else repo_root()
+                    config = app.store.get_config()
+                    if executor_name == "auto":
+                        selection = choose_auto_executor(config, app.store.get_quotas(), difficulty=difficulty)
+                        chosen_exec, role = selection["executor"], selection["role"]
+                    else:
+                        chosen_exec = executor_name
+                        role = resolve_executor_role(config, executor_name)
+                    task = app.store.create_task(title=title or prompt.splitlines()[0][:80], owner=role,
+                                                 project=project, track="track2", stage="execute", progress=15)
+                    threading.Thread(target=dispatch_to_executor, kwargs={
+                        "store": app.store, "executor_name": executor_name, "prompt": prompt,
+                        "workspace": workspace, "execute": True, "wait": True,
+                        "task_id": task["task_id"], "difficulty": difficulty,
+                    }, daemon=True).start()
+                    self._send_json({"ok": True, "task": task, "executor": chosen_exec, "role": role, "status": "queued"}, HTTPStatus.ACCEPTED)
+                    return
                 if path == "/api/tasks/update":
                     task = app.store.update_task(
                         str(body.get("task_id", "")),
@@ -351,6 +408,8 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                         date_str=str(body.get("date", "")),
                         hub=int(body.get("hub", 0)),
                         executor=int(body.get("executor", 0)),
+                        kimi=int(body.get("kimi", 0)),
+                        minimax=int(body.get("minimax", 0)),
                         advisor=int(body.get("advisor", 0)),
                     )
                     self._send_json({"ok": True, "row": row})

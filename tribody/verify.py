@@ -29,6 +29,13 @@ DEFAULT_ALLOWED_PREFIXES: tuple[str, ...] = (
 )
 
 
+def resolve_allowed_prefixes(config: dict[str, Any] | None = None) -> tuple[str, ...]:
+    extra = (config or {}).get("verification", {}).get("extra_allowed_prefixes", [])
+    if not isinstance(extra, list):
+        extra = []
+    return tuple(dict.fromkeys((*DEFAULT_ALLOWED_PREFIXES, *(str(item).strip() for item in extra if str(item).strip()))))
+
+
 def snapshot_hash(root: Path, include_globs: list[str] | None = None) -> tuple[str, int]:
     """Compute a deterministic SHA-256 hash over tracked/source files inside root."""
     root = root.resolve()

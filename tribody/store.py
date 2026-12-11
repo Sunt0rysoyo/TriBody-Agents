@@ -213,7 +213,7 @@ class TriBodyStore:
                 if task.get("task_id") == task_id:
                     now = utc_now()
                     events = task.setdefault("events", [])
-                    for key in ("title", "project", "owner", "track", "status", "stage", "progress", "notes", "rework_count", "receipt_verified"):
+                    for key in ("title", "project", "owner", "track", "status", "stage", "progress", "notes", "rework_count", "receipt_verified", "last_run_id", "log_file", "tokens_used"):
                         if key in updates and updates[key] is not None:
                             task[key] = updates[key]
                     if updates.get("status") == "done":
@@ -233,6 +233,20 @@ class TriBodyStore:
                     _atomic_write_json(self.tasks_path, tasks)
                     return task
             raise KeyError(f"task not found: {task_id}")
+
+    def clear_completed_tasks(self) -> int:
+        with _LOCK:
+            tasks = self.get_tasks()
+            remaining = [task for task in tasks if task.get("status") != "done"]
+            removed = len(tasks) - len(remaining)
+            _atomic_write_json(self.tasks_path, remaining)
+            return removed
+
+    def get_recent_token_runs(self, limit: int = 12) -> list[dict[str, Any]]:
+        with _LOCK:
+            rows = [t for t in self.get_tasks() if int(t.get("tokens_used") or 0) > 0]
+            rows.sort(key=lambda t: str(t.get("updated_at") or ""), reverse=True)
+            return [{key: t.get(key) for key in ("task_id", "title", "owner", "project", "tokens_used", "last_run_id", "updated_at")} for t in rows[:max(0, int(limit))]]
 
     def get_decisions(self) -> list[dict[str, Any]]:
         with _LOCK:
@@ -369,13 +383,13 @@ class TriBodyStore:
                 }
             return {
                 "days": days,
-                "totals": {"hub": 0, "executor": 0, "advisor": 0, "total": 0},
-                "shares": {"hub": 0.0, "executor": 0.0, "advisor": 0.0},
+                "totals": {**{r: 0 for r in ROLE_IDS}, "total": 0},
+                "shares": {r: 0.0 for r in ROLE_IDS},
                 "series": [],
                 "is_demo": False,
             }
 
-    def record_token_day(self, date_str: str, hub: int, executor: int, advisor: int) -> dict[str, Any]:
+    def record_token_day(self, date_str: str, hub: int, executor: int, advisor: int, kimi: int = 0, minimax: int = 0) -> dict[str, Any]:
         with _LOCK:
             raw = _read_json(self.tokens_path, {"series": []})
             series = raw.get("series", []) if isinstance(raw, dict) else []
@@ -385,8 +399,10 @@ class TriBodyStore:
                 "label": date_str[5:],
                 "hub": max(0, int(hub)),
                 "executor": max(0, int(executor)),
+                "kimi": max(0, int(kimi)),
+                "minimax": max(0, int(minimax)),
                 "advisor": max(0, int(advisor)),
-                "total": max(0, int(hub)) + max(0, int(executor)) + max(0, int(advisor)),
+                "total": max(0, int(hub)) + max(0, int(executor)) + max(0, int(kimi)) + max(0, int(minimax)) + max(0, int(advisor)),
             }
             for i, existing in enumerate(series):
                 if existing.get("date") == date_str:
@@ -396,5 +412,28 @@ class TriBodyStore:
             if not updated:
                 series.append(row)
                 series.sort(key=lambda x: x.get("date", ""))
+            _atomic_write_json(self.tokens_path, {"series": series[-90:]})
+            return row
+
+    def add_token_usage(self, role: str, delta: int, date_str: str | None = None) -> dict[str, Any]:
+        if role not in ROLE_IDS:
+            raise ValueError(f"role must be one of {ROLE_IDS}")
+        amount = int(delta)
+        if amount <= 0:
+            return {}
+        date_str = date_str or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+        with _LOCK:
+            raw = _read_json(self.tokens_path, {"series": []})
+            series = raw.get("series", []) if isinstance(raw, dict) else []
+            row = next((item for item in series if item.get("date") == date_str), None)
+            if row is None:
+                row = {"date": date_str, "label": date_str[5:], **{r: 0 for r in ROLE_IDS}, "total": 0}
+                series.append(row)
+            for item_role in ROLE_IDS:
+                row[item_role] = int(row.get(item_role, 0))
+            row[role] += amount
+            row["total"] = sum(row[r] for r in ROLE_IDS)
+            row.setdefault("label", date_str[5:])
+            series.sort(key=lambda item: item.get("date", ""))
             _atomic_write_json(self.tokens_path, {"series": series[-90:]})
             return row

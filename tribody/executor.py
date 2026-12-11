@@ -4,20 +4,34 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
 
+from .config import ROLE_IDS
 from .store import TriBodyStore, utc_now
-from .verify import create_receipt, verify_receipt
+from .verify import create_receipt, resolve_allowed_prefixes, verify_receipt
+from .routing import choose_auto_executor
 
 DEFAULT_EXECUTOR_CFG: dict[str, Any] = {
+    "role": "executor",
     "command": ["codex", "exec", "{prompt}"],
     "timeout_seconds": 600,
     "max_log_bytes": 16384,
 }
+
+
+def resolve_executor_role(config: dict[str, Any], executor_name: str) -> str:
+    spec = config.get("executors", {}).get(executor_name) or {}
+    configured = str(spec.get("role") or "").strip()
+    if configured in ROLE_IDS:
+        return configured
+    if executor_name in ROLE_IDS:
+        return executor_name
+    return "executor"
 
 
 def resolve_executor_argv(config: dict[str, Any], executor_name: str, prompt: str) -> list[str]:
@@ -36,6 +50,22 @@ def _truncate_bytes(text: str, max_bytes: int) -> str:
     return raw[-max_bytes:].decode("utf-8", errors="replace")
 
 
+def _extract_token_usage(log_text: str, prompt: str) -> int:
+    patterns = (
+        r"total_tokens\s*[:=]\s*([\d,]+)",
+        r"tokens\s+used\s*[:=]\s*([\d,]+)",
+        r"tokens\s+used\s*\n\s*([\d,]+)",
+    )
+    for pattern in patterns:
+        matches = re.findall(pattern, log_text, flags=re.IGNORECASE)
+        if matches:
+            try:
+                return int(matches[-1].replace(",", ""))
+            except ValueError:
+                pass
+    return max(100, (len(prompt) + len(log_text)) // 4)
+
+
 def dispatch_to_executor(
     store: TriBodyStore,
     executor_name: str,
@@ -46,6 +76,7 @@ def dispatch_to_executor(
     timeout: int | None = None,
     task_id: str | None = None,
     verify_commands: list[str] | None = None,
+    difficulty: str = "normal",
 ) -> dict[str, Any]:
     """Build or run a configured Executor command without shell=True or credential forwarding.
 
@@ -55,7 +86,22 @@ def dispatch_to_executor(
       writes bounded run logs under `data/runs/`, and optionally runs SHA-256 `verify_receipt`.
     """
     config = store.get_config()
+    if executor_name == "auto":
+        selection = choose_auto_executor(config, store.get_quotas(), difficulty=difficulty)
+        chosen = selection["executor"]
+        result = dispatch_to_executor(store, chosen, prompt, workspace, execute=execute, wait=wait, timeout=timeout,
+                                      task_id=task_id, verify_commands=verify_commands, difficulty=difficulty)
+        result.update({"executor": chosen, "role": selection["role"], "auto_reason": selection["reason_zh"], "candidates": selection["candidates"]})
+        if execute and not result.get("ok") and result.get("state") in {"binary_not_found", "failed", "timeout"}:
+            second = next((item for item in selection["candidates"] if item["executor"] != chosen), None)
+            if second:
+                failover = dispatch_to_executor(store, second["executor"], prompt, workspace, execute=True, wait=wait, timeout=timeout,
+                                                task_id=task_id, verify_commands=verify_commands, difficulty=difficulty)
+                failover.update({"failover_from": chosen, "auto_reason": selection["reason_zh"], "candidates": selection["candidates"]})
+                return failover
+        return result
     spec = config.get("executors", {}).get(executor_name) or DEFAULT_EXECUTOR_CFG
+    role = resolve_executor_role(config, executor_name)
     argv = resolve_executor_argv(config, executor_name, prompt)
     eff_timeout = int(timeout if timeout is not None else spec.get("timeout_seconds", 600))
     max_log = int(spec.get("max_log_bytes", 16384))
@@ -66,6 +112,7 @@ def dispatch_to_executor(
             "ok": True,
             "dry_run": True,
             "executor": executor_name,
+            "role": role,
             "workspace": str(workspace),
             "argv": argv,
             "hint": "Dry-run only. Add --run to actually execute this command.",
@@ -101,20 +148,21 @@ def dispatch_to_executor(
     if not task_id:
         task = store.create_task(
             title=prompt.splitlines()[0][:80] or f"Dispatch {executor_name}",
-            owner="executor",
+            owner=role,
             project=workspace.name,
             track="track2",
             stage="execute",
             progress=20,
         )
         task_id = task["task_id"]
+    store.update_task(task_id, last_run_id=run_id, log_file=f"runs/{log_path.name}")
 
     # State 1: queued -> running
     states = ["queued", "running"]
-    store.upsert_session(run_id, role="executor", label=f"{executor_name}: {prompt.splitlines()[0][:48]}", status="running", task_id=task_id)
+    store.upsert_session(run_id, role=role, label=f"{executor_name}: {prompt.splitlines()[0][:48]}", status="running", task_id=task_id)
     store.record_dispatch(
         source="hub",
-        target="executor",
+        target=role,
         kind="dispatch",
         status="active",
         summary=f"[{run_id}] {prompt.splitlines()[0][:90]}",
@@ -174,7 +222,7 @@ def dispatch_to_executor(
     states.append(final_state)
 
     # Close active satellite & record receipt / failure back to orbit
-    store.upsert_session(run_id, role="executor", label=f"{executor_name} ({final_state})", status="done", task_id=task_id)
+    store.upsert_session(run_id, role=role, label=f"{executor_name} ({final_state})", status="done", task_id=task_id)
 
     verification: dict[str, Any] | None = None
     receipt_hash: str | None = None
@@ -187,7 +235,7 @@ def dispatch_to_executor(
             summary=f"Auto-receipt for {run_id}",
             output_path=receipt_path,
         )
-        verification = verify_receipt(receipt_path)
+        verification = verify_receipt(receipt_path, allowed_prefixes=resolve_allowed_prefixes(config))
         receipt_hash = receipt["snapshot_hash"]
         passed = verification["verdict"] == "PASS"
         states.append("verified" if passed else "verification_failed")
@@ -199,7 +247,7 @@ def dispatch_to_executor(
             receipt_verified=passed,
         )
         store.record_dispatch(
-            source="executor",
+            source=role,
             target="hub",
             kind="receipt",
             status="verified" if passed else "failed",
@@ -215,7 +263,7 @@ def dispatch_to_executor(
             progress=85 if final_state == "done_unverified" else 40,
         )
         store.record_dispatch(
-            source="executor",
+            source=role,
             target="hub",
             kind="receipt",
             status=final_state,
@@ -223,12 +271,18 @@ def dispatch_to_executor(
             task_id=task_id,
         )
 
+    for pattern in ("RUN-*.log", "RUN-*-receipt.json"):
+        old_files = sorted(runs_dir.glob(pattern), key=lambda path: path.stat().st_mtime, reverse=True)
+        for old in old_files[100:]:
+            old.unlink(missing_ok=True)
+
     ok = (final_state == "done_unverified") and (verification is None or verification.get("verdict") == "PASS")
-    return {
+    result = {
         "ok": ok,
         "run_id": run_id,
         "task_id": task_id,
         "executor": executor_name,
+        "role": role,
         "returncode": returncode,
         "state": states[-1],
         "states": states,
@@ -236,3 +290,9 @@ def dispatch_to_executor(
         "verification": verification,
         "at": utc_now(),
     }
+    if wait and final_state == "done_unverified":
+        tokens_used = _extract_token_usage(log_body, prompt)
+        store.add_token_usage(role, tokens_used)
+        store.update_task(task_id, tokens_used=tokens_used)
+        result["tokens_used"] = tokens_used
+    return result

@@ -9,12 +9,12 @@ import time
 from pathlib import Path
 
 from .collectors import collect_local_sessions_metadata
-from .config import _configure_console_utf8, ensure_initialized, load_config, resolve_data_dir
+from .config import ROLE_IDS, _configure_console_utf8, ensure_initialized, load_config, resolve_data_dir
 from .executor import dispatch_to_executor
 from .routing import evaluate_routing, reserve_advisor_gate
 from .server import run_server
 from .store import TriBodyStore
-from .verify import create_receipt, verify_receipt
+from .verify import create_receipt, resolve_allowed_prefixes, verify_receipt
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     p_status.add_argument("--json", action="store_true", help="Output structured JSON")
 
     p_quota = sub.add_parser("quota", help="Update observed quota telemetry for a role")
-    p_quota.add_argument("role", choices=("hub", "executor", "advisor"))
+    p_quota.add_argument("role", choices=ROLE_IDS)
     p_quota.add_argument("--remaining", type=float, required=True, help="Remaining quota percentage (0-100)")
     p_quota.add_argument("--burn", type=float, default=None, help="Estimated burn rate (pct/hour)")
     p_quota.add_argument("--window", default="5h window")
@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     task_sub = p_task.add_subparsers(dest="task_cmd", required=True)
     pt_new = task_sub.add_parser("create")
     pt_new.add_argument("title")
-    pt_new.add_argument("--owner", choices=("hub", "executor", "advisor"), default="hub")
+    pt_new.add_argument("--owner", choices=ROLE_IDS, default="hub")
     pt_new.add_argument("--project", default="default")
     pt_new.add_argument("--track", default="track2")
     pt_new.add_argument("--stage", choices=("intake", "plan", "execute", "review", "done"), default="execute")
@@ -66,12 +66,12 @@ def main(argv: list[str] | None = None) -> int:
     pt_upd.add_argument("--status", choices=("in_progress", "review", "done", "blocked"), default=None)
     pt_upd.add_argument("--stage", choices=("intake", "plan", "execute", "review", "done"), default=None)
     pt_upd.add_argument("--progress", type=int, default=None)
-    pt_upd.add_argument("--owner", choices=("hub", "executor", "advisor"), default=None)
+    pt_upd.add_argument("--owner", choices=ROLE_IDS, default=None)
     pt_upd.add_argument("--notes", default=None)
 
     p_disp = sub.add_parser("dispatch", help="Log a directed handoff or dispatch a real Executor command")
-    p_disp.add_argument("--from", dest="source", choices=("hub", "executor", "advisor"), default="hub")
-    p_disp.add_argument("--to", dest="target", choices=("hub", "executor", "advisor"), default="executor")
+    p_disp.add_argument("--from", dest="source", choices=ROLE_IDS, default="hub")
+    p_disp.add_argument("--to", dest="target", choices=ROLE_IDS, default="executor")
     p_disp.add_argument("--kind", choices=("dispatch", "receipt", "consult"), default="dispatch")
     p_disp.add_argument("--status", default="active")
     p_disp.add_argument("--task-id", default=None)
@@ -82,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     p_disp.add_argument("--workspace", default=".", help="Working directory for --exec")
     p_disp.add_argument("--prompt-file", default=None, help="Read task brief from file instead of positional summary")
     p_disp.add_argument("--verify-cmd", action="append", default=[], help="Allowlisted verification command to run after --exec --run --wait")
+    p_disp.add_argument("--difficulty", choices=("hard", "normal", "light"), default="normal")
     p_disp.add_argument("summary", nargs="?", default="")
 
     p_col = sub.add_parser("collect", help="Opt-in metadata-only local session collector (no transcript reads)")
@@ -93,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_sess = sub.add_parser("session", help="Register or update an active session satellite")
     p_sess.add_argument("session_id")
-    p_sess.add_argument("--role", choices=("hub", "executor", "advisor"), required=True)
+    p_sess.add_argument("--role", choices=ROLE_IDS, required=True)
     p_sess.add_argument("--label", required=True)
     p_sess.add_argument("--status", choices=("running", "idle", "done"), default="running")
     p_sess.add_argument("--task-id", default=None)
@@ -204,6 +205,7 @@ def main(argv: list[str] | None = None) -> int:
                 timeout=args.timeout,
                 task_id=args.task_id,
                 verify_commands=args.verify_cmd or None,
+                difficulty=args.difficulty,
             )
             print(json.dumps(out, indent=2, ensure_ascii=False))
             return 0 if out.get("ok") else 1
@@ -266,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(out, indent=2, ensure_ascii=False))
             return 0
-        out = verify_receipt(Path(args.receipt_path))
+        out = verify_receipt(Path(args.receipt_path), allowed_prefixes=resolve_allowed_prefixes(store.get_config()))
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0 if out.get("verdict") == "PASS" else 1
 

@@ -28,6 +28,26 @@
       "accent": "#34D399",
       "radius": 0.31
     },
+    "kimi": {
+      "id": "kimi",
+      "name": "Kimi",
+      "provider": "Kimi",
+      "role_en": "Co-Execute & Deliver",
+      "role_zh": "协同执行与交付（同 Codex 生态位）",
+      "color": "#6366F1",
+      "accent": "#A5B4FC",
+      "radius": 0.31
+    },
+    "minimax": {
+      "id": "minimax",
+      "name": "MiniMax",
+      "provider": "MiniMax",
+      "role_en": "Co-Execute & Deliver",
+      "role_zh": "协同执行与交付（同 Codex 生态位）",
+      "color": "#F43F5E",
+      "accent": "#FDA4AF",
+      "radius": 0.31
+    },
     "advisor": {
       "id": "advisor",
       "name": "Advisor",

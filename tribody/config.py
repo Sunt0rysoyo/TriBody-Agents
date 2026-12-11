@@ -16,7 +16,7 @@ from typing import Any
 # Serialize config reads and JSON writes; nested helpers require a reentrant lock.
 _CONFIG_LOCK = threading.RLock()
 
-ROLE_IDS = ("hub", "executor", "advisor")
+ROLE_IDS = ("hub", "executor", "kimi", "minimax", "advisor")
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "schema_version": 1,
@@ -48,6 +48,26 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "accent": "#34D399",
             "radius": 0.31,
         },
+        "kimi": {
+            "id": "kimi",
+            "name": "Kimi",
+            "provider": "Kimi",
+            "role_en": "Co-Execute & Deliver",
+            "role_zh": "协同执行与交付（同 Codex 生态位）",
+            "color": "#6366F1",
+            "accent": "#A5B4FC",
+            "radius": 0.31,
+        },
+        "minimax": {
+            "id": "minimax",
+            "name": "MiniMax",
+            "provider": "MiniMax",
+            "role_en": "Co-Execute & Deliver",
+            "role_zh": "协同执行与交付（同 Codex 生态位）",
+            "color": "#F43F5E",
+            "accent": "#FDA4AF",
+            "radius": 0.31,
+        },
         "advisor": {
             "id": "advisor",
             "name": "Advisor",
@@ -75,6 +95,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "max_log_bytes": 16384,
         }
     },
+    "verification": {"extra_allowed_prefixes": ["node --check", "npm test", "npm run build", "python3 -m py_compile"]},
     "collectors": {
         "codex_sessions": {
             "enabled": False,

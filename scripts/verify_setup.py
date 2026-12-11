@@ -61,7 +61,7 @@ def main() -> int:
             # Verify Demo mode preview is isolated and populates 3 planets + satellites + active links
             demo = _get_json(f"{base}/api/state?demo=1")
             assert demo["is_demo"] is True
-            assert len(demo["orbit"]["nodes"]) == 3
+            assert len(demo["orbit"]["nodes"]) == 5
             assert any(n["concurrent"] > 0 for n in demo["orbit"]["nodes"])
             assert any(l["active"] for l in demo["orbit"]["links"])
 

@@ -125,6 +125,8 @@ class InboxCollector:
                 date_str=str(ev.get("date", "")),
                 hub=int(ev.get("hub", 0)),
                 executor=int(ev.get("executor", 0)),
+                kimi=int(ev.get("kimi", 0)),
+                minimax=int(ev.get("minimax", 0)),
                 advisor=int(ev.get("advisor", 0)),
             )
             return True
@@ -154,45 +156,53 @@ def collect_local_sessions_metadata(
     max_sats = int(cfg.get("max_satellites", 6))
     now = time.time() if now_ts is None else now_ts
 
+    default_mode = sessions_dir is None
     if sessions_dir is not None:
         base_dir = sessions_dir.expanduser().resolve()
     else:
         codex_home = os.environ.get("CODEX_HOME")
         base_dir = (Path(codex_home).expanduser() / "sessions") if codex_home else (Path.home() / ".codex" / "sessions")
 
-    if not base_dir.exists() or not base_dir.is_dir():
+    if (not base_dir.exists() or not base_dir.is_dir()) and not default_mode:
         return {"enabled": True, "scanned": True, "active_count": 0, "satellites": []}
 
-    recent_mtimes: list[float] = []
-    for p in base_dir.rglob("*.jsonl"):
-        try:
-            st = p.stat()
-        except OSError:
-            continue
-        age = now - st.st_mtime
-        if -5.0 <= age <= active_window:
-            recent_mtimes.append(st.st_mtime)
-
-    recent_mtimes.sort(reverse=True)
-    active_count = len(recent_mtimes)
     satellites: list[dict[str, Any]] = []
-
-    # Mark stale collector-owned satellites idle first
-    for existing in store.get_sessions():
-        sid = str(existing.get("session_id", ""))
-        if sid.startswith("COL-EXE-") and existing.get("status") == "running":
-            store.upsert_session(sid, role="executor", label=str(existing.get("label", "")), status="idle")
-
-    for idx, mtime in enumerate(recent_mtimes[:max_sats], start=1):
-        age_min = max(0, int((now - mtime) // 60))
-        sid = f"COL-EXE-{idx:02d}"
-        label = f"活跃执行会话 #{idx}（{age_min}m 前活跃）"
-        store.upsert_session(sid, role="executor", label=label, status="running")
-        satellites.append({"session_id": sid, "role": "executor", "label": label, "age_minutes": age_min})
+    source_specs = [(base_dir, "executor", "COL-EXE-", "活跃执行会话", "*.jsonl")]
+    if default_mode:
+        source_specs.extend([
+            (Path.home() / ".kimi-code" / "sessions", "kimi", "COL-KIMI-", "活跃 Kimi 会话", "*"),
+            (Path.home() / ".minimax" / "v2" / "sessions", "minimax", "COL-MM-", "活跃 MiniMax 会话", "*"),
+        ])
+    active_counts: dict[str, int] = {}
+    for source_dir, role, prefix, label_base, pattern in source_specs:
+        active: list[float] = []
+        if source_dir.exists() and source_dir.is_dir():
+            for p in source_dir.rglob(pattern):
+                try:
+                    if role != "executor" and not p.is_file():
+                        continue
+                    st = p.stat()
+                except OSError:
+                    continue
+                age = now - st.st_mtime
+                if -5.0 <= age <= active_window:
+                    active.append(st.st_mtime)
+        active.sort(reverse=True)
+        active_counts[role] = len(active)
+        for existing in store.get_sessions():
+            sid = str(existing.get("session_id", ""))
+            if sid.startswith(prefix) and existing.get("status") == "running":
+                store.upsert_session(sid, role=role, label=str(existing.get("label", "")), status="idle")
+        for idx, mtime in enumerate(active[:max_sats], start=1):
+            age_min = max(0, int((now - mtime) // 60))
+            sid = f"{prefix}{idx:02d}"
+            label = f"{label_base} #{idx}（{age_min}m 前活跃）"
+            store.upsert_session(sid, role=role, label=label, status="running")
+            satellites.append({"session_id": sid, "role": role, "label": label, "age_minutes": age_min})
 
     return {
         "enabled": True,
         "scanned": True,
-        "active_count": active_count,
+        "active_count": active_counts.get("executor", 0),
         "satellites": satellites,
     }

@@ -33,6 +33,8 @@ By AFang EricFang. Video language: Chinese.
 |---|---|---|---|---|
 | **Hub** | Gemini / Antigravity | Understands plain language, interviews workflow, dispatches crisp briefs, verifies receipts | Avoids sprawling multi-file grinds and raw log/image hoarding | Shifts to thin-hub below `30%` |
 | **Executor** | Codex | Multi-file coding, write-run-fix loops, data scripts, builds & automated tests | Needs clear single-axis briefs—no guessing | Pauses heavy work below `20%` |
+| **Co-Executor (Kimi)** | Kimi | **Same niche as Codex**: multi-file coding, data scripts & test delivery in parallel; takes over heavy work when Codex is recovering | Needs clear single-axis briefs—no guessing | Below `20%`, heavy work routes back to Codex |
+| **Co-Executor (MiniMax)** | MiniMax | **Same niche as Codex / Kimi**: batch refactors, data scripts & test delivery in parallel; takes over heavy work when other executors recover | Needs clear single-axis briefs—no guessing | Below `20%`, heavy work routes back to Codex |
 | **Advisor** | Claude Opus | **High-bar 3 gates only**: (1) visual/tone direction, (2) high-rework architectural forks, (3) tie-breaker after 2 failed reworks | **Never** routine coding, browsing huge source trees, or normal debugging—prevents draining Opus quota | `<=3KB` plain-text briefs only; 3 gates / 5h; trips breaker below `30%` |
 
 ### 3-Line Daily Cheat Sheet
