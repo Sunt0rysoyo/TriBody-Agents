@@ -39,7 +39,9 @@ def _is_reset_due(quota_entry: dict[str, Any], now: dt.datetime) -> bool:
 
 def choose_auto_executor(config: dict[str, Any], quotas: dict[str, Any], difficulty: str = "normal", now: dt.datetime | None = None) -> dict[str, Any]:
     now = now or dt.datetime.now(dt.timezone.utc)
-    order = {"hard": ["kimi", "codex", "minimax"], "normal": ["codex", "minimax", "kimi"], "light": ["minimax", "codex", "kimi"]}.get(difficulty, ["codex", "minimax", "kimi"])
+    default_priority = {"hard": ["kimi", "codex", "minimax"], "normal": ["codex", "minimax", "kimi"], "light": ["minimax", "codex", "kimi"]}
+    custom_priority = config.get("routing", {}).get("auto_priority") or {}
+    order = custom_priority.get(difficulty) or default_priority.get(difficulty, ["codex", "minimax", "kimi"])
     configured = config.get("executors", {})
     names = [name for name in order if name in configured] or list(configured)[:1] or ["codex"]
     threshold = float(config.get("routing", {}).get("executor_recovery_threshold_pct", 20.0))
